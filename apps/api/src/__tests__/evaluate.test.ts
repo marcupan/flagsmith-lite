@@ -81,7 +81,7 @@ describe("GET /api/v1/evaluate/:key", () => {
       method: "POST",
       url: "/api/v1/flags",
       headers: authHeader,
-      payload: { key: "public-check", name: "Public" },
+      payload: { key: "public-check", name: "Public", enabled: true },
     });
     const res = await server.inject({
       method: "GET",
