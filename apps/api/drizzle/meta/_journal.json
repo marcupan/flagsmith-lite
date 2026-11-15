@@ -57,6 +57,13 @@
       "when": 1775865600000,
       "tag": "0007_add_experiments",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1775952000000,
+      "tag": "0008_add_campaigns",
+      "breakpoints": true
     }
   ]
 }

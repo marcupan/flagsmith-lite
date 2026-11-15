@@ -149,6 +149,65 @@ export const experiments = pgTable(
   ],
 );
 
+// ── Campaigns (scheduled flag activation) ──────────────────────────────
+
+/**
+ * A scheduled campaign that toggles a flag on/off at preset times.
+ *
+ * Lifecycle: scheduled → active → completed (terminal)
+ *                    ↘         ↘
+ *                     └── cancelled (terminal from either state)
+ *
+ * Worker semantics:
+ *   - scheduled: waiting for `enable_at`
+ *   - active:    enabled at `executed_enable_at`, waiting for `disable_at`
+ *                (only reachable when `disable_at IS NOT NULL`)
+ *   - completed: both enable and disable actions executed (or enable-only
+ *                campaign with `disable_at = NULL`)
+ *   - cancelled: manual DELETE; worker ignores these
+ *
+ * Invariants:
+ *   - `enable_at` is required (NOT NULL at application layer, nullable in DB
+ *     for forward compatibility with cron-driven gradual rollout campaigns)
+ *   - If both timestamps set, `disable_at > enable_at`
+ *   - The worker is idempotent: re-processing a campaign in a terminal state
+ *     is a no-op
+ */
+export const campaigns = pgTable(
+  "campaigns",
+  {
+    id: serial("id").primaryKey(),
+    /** References flags.key; cascade delete cleans campaigns for removed flags */
+    flagKey: text("flag_key")
+      .notNull()
+      .references(() => flags.key, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** State machine: scheduled → active → completed / cancelled */
+    status: text("status").notNull().default("scheduled"),
+    /** When to enable the flag (required at API layer) */
+    enableAt: timestamp("enable_at", { withTimezone: true }),
+    /** When to disable the flag (optional; null = enable-only) */
+    disableAt: timestamp("disable_at", { withTimezone: true }),
+    /** Rollout percentage to set on enable (null = leave flag's current value) */
+    targetRolloutPercentage: integer("target_rollout_percentage"),
+    /** Wall-clock time when the worker actually flipped the flag on */
+    executedEnableAt: timestamp("executed_enable_at", { withTimezone: true }),
+    /** Wall-clock time when the worker actually flipped the flag off */
+    executedDisableAt: timestamp("executed_disable_at", { withTimezone: true }),
+    /** Last error message from worker processing (for debugging stuck campaigns) */
+    lastError: text("last_error"),
+    /** Free-form operator notes */
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_campaigns_flag_key").on(table.flagKey),
+    // status index is the critical one — worker polls WHERE status IN ('scheduled','active')
+    index("idx_campaigns_status").on(table.status),
+  ],
+);
+
 // ── Audit Events (append-only) ──────────────────────────────────────────
 
 export const auditEvents = pgTable(

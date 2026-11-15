@@ -1,0 +1,140 @@
+{
+  "name": "Gradual Rollout — Stepwise Percentage Bump",
+  "meta": {
+    "description": "Every N hours, bumps a flag's rolloutPercentage by a fixed step until it reaches 100. Stops automatically when the flag is already at or above the target. Use this for low-risk gradual enablement when you want human-paced ramping without scheduling a full campaign window in the API.",
+    "expectedInputs": "Cron trigger — no runtime input. Flag key and step size are configured via environment variables on the HTTP nodes."
+  },
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Every 2 Hours",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "parameters": {
+        "triggerTimes": {
+          "item": [{ "mode": "everyX", "value": 2, "unit": "hours" }]
+        }
+      }
+    },
+    {
+      "id": "2",
+      "name": "Get Current Flag State",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [500, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:3000/api/v1/flags/{{ $env.FLAG_KEY }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "X-Api-Key", "value": "={{ $env.API_KEY }}" }]
+        }
+      }
+    },
+    {
+      "id": "3",
+      "name": "Already at 100?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [750, 300],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.rolloutPercentage }}",
+              "operation": "smaller",
+              "value2": 100
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4",
+      "name": "Compute Next Percentage",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [1000, 200],
+      "parameters": {
+        "values": {
+          "number": [
+            {
+              "name": "next",
+              "value": "={{ Math.min(100, $json.rolloutPercentage + Number($env.ROLLOUT_STEP ?? 25)) }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5",
+      "name": "Bump Rollout",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1250, 200],
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://api:3000/api/v1/flags/{{ $env.FLAG_KEY }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Api-Key", "value": "={{ $env.API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"rolloutPercentage\": {{ $json.next }} }"
+      }
+    },
+    {
+      "id": "6",
+      "name": "Notify Slack — Step Applied",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1500, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"text\": \":chart_with_upwards_trend: Gradual rollout — `{{ $env.FLAG_KEY }}` now at {{ $('Compute Next Percentage').item.json.next }}%\" }"
+      }
+    },
+    {
+      "id": "7",
+      "name": "Notify Slack — Rollout Complete",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1000, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"text\": \":white_check_mark: Gradual rollout — `{{ $env.FLAG_KEY }}` reached 100%. Disabling this workflow is safe now.\" }"
+      }
+    }
+  ],
+  "connections": {
+    "Every 2 Hours": {
+      "main": [[{ "node": "Get Current Flag State", "type": "main", "index": 0 }]]
+    },
+    "Get Current Flag State": {
+      "main": [[{ "node": "Already at 100?", "type": "main", "index": 0 }]]
+    },
+    "Already at 100?": {
+      "main": [
+        [{ "node": "Compute Next Percentage", "type": "main", "index": 0 }],
+        [{ "node": "Notify Slack — Rollout Complete", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compute Next Percentage": {
+      "main": [[{ "node": "Bump Rollout", "type": "main", "index": 0 }]]
+    },
+    "Bump Rollout": {
+      "main": [[{ "node": "Notify Slack — Step Applied", "type": "main", "index": 0 }]]
+    }
+  }
+}

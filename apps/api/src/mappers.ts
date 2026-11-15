@@ -8,6 +8,8 @@ import {
   type AuditAction,
   type AuditEntityType,
   type AuditEvent,
+  type Campaign,
+  type CampaignStatus,
   type Experiment,
   type ExperimentConclusion,
   type ExperimentStatus,
@@ -26,6 +28,7 @@ import type {
   deliveryTransitions,
   auditEvents,
   experiments,
+  campaigns,
 } from "./schema.js";
 
 /** DB row → API response. Brands key and converts Date → Timestamp. */
@@ -99,6 +102,25 @@ export function toExperimentResponse(row: typeof experiments.$inferSelect): Expe
     startDate: row.startDate ? Timestamp(row.startDate) : null,
     endDate: row.endDate ? Timestamp(row.endDate) : null,
     conclusion: (row.conclusion as ExperimentConclusion | null) ?? null,
+    notes: row.notes,
+    createdAt: Timestamp(row.createdAt),
+    updatedAt: Timestamp(row.updatedAt),
+  };
+}
+
+/** DB row → API response for campaign. */
+export function toCampaignResponse(row: typeof campaigns.$inferSelect): Campaign {
+  return {
+    id: row.id,
+    flagKey: FlagKey(row.flagKey),
+    name: row.name,
+    status: row.status as CampaignStatus,
+    enableAt: row.enableAt ? Timestamp(row.enableAt) : null,
+    disableAt: row.disableAt ? Timestamp(row.disableAt) : null,
+    targetRolloutPercentage: row.targetRolloutPercentage,
+    executedEnableAt: row.executedEnableAt ? Timestamp(row.executedEnableAt) : null,
+    executedDisableAt: row.executedDisableAt ? Timestamp(row.executedDisableAt) : null,
+    lastError: row.lastError,
     notes: row.notes,
     createdAt: Timestamp(row.createdAt),
     updatedAt: Timestamp(row.updatedAt),

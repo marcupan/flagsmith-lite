@@ -1,0 +1,126 @@
+{
+  "name": "Marketing Campaign — Airtable → Flagsmith Lite",
+  "meta": {
+    "description": "Marketing/PM team creates a row in Airtable's 'Campaigns' table with {flagKey, name, startAt, endAt, targetRolloutPercentage}. This workflow picks up the webhook, schedules a campaign via POST /api/v1/campaigns (so timing is enforced by the worker, not by n8n's Wait node), and notifies Slack. The API then owns the state machine end-to-end; n8n is purely a trigger.",
+    "expectedInputs": "Airtable automation webhook: { flagKey, name, startAt (ISO 8601), endAt (ISO 8601, optional), targetRolloutPercentage (0-100, optional), notes (string, optional) }"
+  },
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Airtable Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketing-campaign",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson"
+      }
+    },
+    {
+      "id": "2",
+      "name": "Validate Required Fields",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [500, 300],
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{ $json.body.flagKey }}", "operation": "isNotEmpty" },
+            { "value1": "={{ $json.body.name }}", "operation": "isNotEmpty" },
+            { "value1": "={{ $json.body.startAt }}", "operation": "isNotEmpty" }
+          ]
+        },
+        "combineOperation": "all"
+      }
+    },
+    {
+      "id": "3",
+      "name": "Schedule Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [750, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:3000/api/v1/campaigns",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Api-Key", "value": "={{ $env.API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"flagKey\": \"{{ $('Airtable Webhook').item.json.body.flagKey }}\", \"name\": \"{{ $('Airtable Webhook').item.json.body.name }}\", \"enableAt\": \"{{ $('Airtable Webhook').item.json.body.startAt }}\", \"disableAt\": \"{{ $('Airtable Webhook').item.json.body.endAt }}\", \"targetRolloutPercentage\": {{ $('Airtable Webhook').item.json.body.targetRolloutPercentage ?? 100 }}, \"notes\": \"{{ $('Airtable Webhook').item.json.body.notes ?? '' }}\" }"
+      }
+    },
+    {
+      "id": "4",
+      "name": "Notify Slack — Scheduled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1000, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"text\": \":calendar: Campaign scheduled: *{{ $('Airtable Webhook').item.json.body.name }}* — flag `{{ $('Airtable Webhook').item.json.body.flagKey }}` will enable at {{ $('Airtable Webhook').item.json.body.startAt }} (id={{ $json.id }})\" }"
+      }
+    },
+    {
+      "id": "5",
+      "name": "Update Airtable — Scheduled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1250, 200],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.airtable.com/v0/{{ $env.AIRTABLE_BASE_ID }}/Campaigns/{{ $('Airtable Webhook').item.json.body.recordId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.AIRTABLE_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"fields\": { \"Status\": \"Scheduled\", \"CampaignId\": {{ $('Schedule Campaign').item.json.id }} } }"
+      }
+    },
+    {
+      "id": "6",
+      "name": "Notify Slack — Invalid Input",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [750, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={ \"text\": \":warning: Marketing campaign webhook rejected — missing required fields. Payload: {{ JSON.stringify($('Airtable Webhook').item.json.body) }}\" }"
+      }
+    }
+  ],
+  "connections": {
+    "Airtable Webhook": {
+      "main": [[{ "node": "Validate Required Fields", "type": "main", "index": 0 }]]
+    },
+    "Validate Required Fields": {
+      "main": [
+        [{ "node": "Schedule Campaign", "type": "main", "index": 0 }],
+        [{ "node": "Notify Slack — Invalid Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Schedule Campaign": {
+      "main": [[{ "node": "Notify Slack — Scheduled", "type": "main", "index": 0 }]]
+    },
+    "Notify Slack — Scheduled": {
+      "main": [[{ "node": "Update Airtable — Scheduled", "type": "main", "index": 0 }]]
+    }
+  }
+}

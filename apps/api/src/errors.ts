@@ -46,3 +46,12 @@ export const experimentInvalidSplit = () =>
     "EXPERIMENT_INVALID_SPLIT",
     "control_percentage + variant_percentage must be between 0 and 100",
   );
+
+export const campaignNotFound = (id: number) =>
+  appError("CAMPAIGN_NOT_FOUND", `Campaign ${id} not found`);
+
+export const campaignInvalidSchedule = (reason: string) =>
+  appError("CAMPAIGN_INVALID_SCHEDULE", `Invalid campaign schedule: ${reason}`);
+
+export const campaignInvalidState = (from: string, to: string) =>
+  appError("CAMPAIGN_INVALID_STATE", `Campaign cannot transition from "${from}" to "${to}"`);

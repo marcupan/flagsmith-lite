@@ -144,7 +144,7 @@ export interface SetOverrideBody {
 // ── Audit ──────────────────────────────────────────────────────────────
 
 /** Entity types tracked by the audit log. */
-export type AuditEntityType = "flag" | "override" | "subscription" | "experiment";
+export type AuditEntityType = "flag" | "override" | "subscription" | "experiment" | "campaign";
 
 /** Actions tracked by the audit log. */
 export type AuditAction = "created" | "updated" | "deleted";
@@ -246,6 +246,55 @@ export interface ExperimentResultsResponse {
   durationHours: number | null;
 }
 
+// ── Campaigns ──────────────────────────────────────────────────────────
+
+/**
+ * Campaign lifecycle state.
+ *
+ * - `scheduled`: waiting for `enableAt`
+ * - `active`: enable action executed, waiting for `disableAt`
+ *             (only when `disableAt` is set)
+ * - `completed`: terminal — both enable and disable (if any) executed
+ * - `cancelled`: terminal — manually cancelled via DELETE
+ */
+export type CampaignStatus = "scheduled" | "active" | "completed" | "cancelled";
+
+/** Campaign as returned by the API. */
+export interface Campaign {
+  id: number;
+  flagKey: FlagKey;
+  name: string;
+  status: CampaignStatus;
+  /** ISO 8601; when the worker should enable the flag */
+  enableAt: Timestamp | null;
+  /** ISO 8601; when the worker should disable the flag (null = no auto-disable) */
+  disableAt: Timestamp | null;
+  /** Rollout percentage to set when the flag is enabled (null = leave unchanged) */
+  targetRolloutPercentage: number | null;
+  /** ISO 8601; set when the worker actually flipped the flag on */
+  executedEnableAt: Timestamp | null;
+  /** ISO 8601; set when the worker actually flipped the flag off */
+  executedDisableAt: Timestamp | null;
+  /** Last error message, populated only if the worker encountered a failure */
+  lastError: string | null;
+  notes: string | null;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+/** Request body for `POST /api/v1/campaigns`. */
+export interface CreateCampaignBody {
+  flagKey: string;
+  name: string;
+  /** ISO 8601 timestamp — when to enable the flag (required) */
+  enableAt: string;
+  /** ISO 8601 timestamp — when to disable the flag (optional) */
+  disableAt?: string;
+  /** Rollout percentage to set on enable (0-100). Defaults to leaving the flag's current rollout unchanged. */
+  targetRolloutPercentage?: number;
+  notes?: string;
+}
+
 // ── Errors ──────────────────────────────────────────────────────────────
 
 /**
@@ -277,6 +326,15 @@ export const ErrorCodes = {
   EXPERIMENT_INVALID_SPLIT: {
     status: 400,
     message: "control_percentage + variant_percentage must be between 0 and 100",
+  },
+  CAMPAIGN_NOT_FOUND: { status: 404, message: "Campaign not found" },
+  CAMPAIGN_INVALID_SCHEDULE: {
+    status: 400,
+    message: "Campaign schedule is invalid (disableAt must be after enableAt)",
+  },
+  CAMPAIGN_INVALID_STATE: {
+    status: 409,
+    message: "Campaign cannot transition from its current state",
   },
 } as const satisfies Record<string, { status: number; message: string }>;
 
@@ -310,13 +368,22 @@ export interface AppErrorResponse {
 // ── Webhooks ─────────────────────────────────────────────────────────────
 
 /** Event types that trigger webhook delivery to subscribed consumers. */
-export type WebhookEventType = "flag.toggled" | "flag.created" | "flag.deleted";
+export type WebhookEventType =
+  | "flag.toggled"
+  | "flag.created"
+  | "flag.deleted"
+  | "campaign.activated"
+  | "campaign.completed"
+  | "campaign.cancelled";
 
 /** All known webhook event types, for runtime validation. */
 export const WEBHOOK_EVENT_TYPES: readonly WebhookEventType[] = [
   "flag.toggled",
   "flag.created",
   "flag.deleted",
+  "campaign.activated",
+  "campaign.completed",
+  "campaign.cancelled",
 ] as const;
 
 /** Webhook subscription as returned by the API. */

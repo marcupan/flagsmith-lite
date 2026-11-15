@@ -100,6 +100,33 @@ export const experimentEvaluations = new Counter({
   registers: [registry],
 });
 
+// ── Campaign Metrics ───────────────────────────────────────────────────
+
+/**
+ * Campaigns processed by the worker, labeled by the action taken.
+ *
+ * Cardinality: 2 actions × 2 results = 4 series. Bounded.
+ * Intentionally not labeled by flag_key — campaigns are usually short-lived
+ * and a flag with hundreds of historical campaigns would explode the series.
+ */
+export const campaignsProcessed = new Counter({
+  name: "campaigns_processed_total",
+  help: "Total campaigns processed by the worker, labeled by action and result",
+  labelNames: ["action", "result"] as const, // action: enable|disable, result: success|error
+  registers: [registry],
+});
+
+/**
+ * Campaign state transitions. Used by dashboards to spot "campaigns stuck
+ * in scheduled" (expected → active transitions not happening on schedule).
+ */
+export const campaignTransitions = new Counter({
+  name: "campaign_transitions_total",
+  help: "Campaign state transitions",
+  labelNames: ["from", "to"] as const,
+  registers: [registry],
+});
+
 // ── Audit Event Metrics ────────────────────────────────────────────────
 
 export const auditEventsTotal = new Counter({

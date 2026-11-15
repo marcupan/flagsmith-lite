@@ -138,6 +138,39 @@ increase engagement?"
 
 ---
 
+## Panel 7: Campaign Health
+
+**Source:** Prometheus (API process) + Audit log (worker actions)
+**Type:** Stat counters + table
+
+> **Architecture note:** The worker runs as a separate process with its own in-memory Prometheus registry.
+> `campaign_transitions_total{from="active",to="cancelled"}` is the only counter visible via `/metrics`
+> (cancel goes through the API route). All other campaign counters live in the worker — use the audit log
+> as ground truth for worker-initiated transitions.
+
+**API-side counter (visible via `/metrics`):**
+
+```promql
+# Campaigns cancelled by an operator (goes through API route)
+campaign_transitions_total{from=~"scheduled|active", to="cancelled"}
+```
+
+**Audit log queries (worker transitions — authoritative):**
+
+```bash
+# All worker-initiated transitions for campaigns
+curl -s $BASE/admin/audit?entityType=campaign \
+  | jq '[.[] | select(.actor | startswith("system:campaign-worker"))] | length'
+
+# Campaigns that errored (check campaigns.last_error column)
+psql $DATABASE_URL -c "SELECT id, flag_key, status, last_error FROM campaigns WHERE last_error IS NOT NULL;"
+```
+
+**Why:** Campaign execution happens in the worker process. Separating API-side and worker-side metrics
+prevents a false sense of completeness from `/metrics` alone — the audit log is the only unified view.
+
+---
+
 ## Environment Variables
 
 | Variable            | Required | Default                   | Purpose                                      |
@@ -154,9 +187,13 @@ silent no-ops.
 ## Implementation Status
 
 - [x] `flag_evaluations_by_key_total` Prometheus counter (labels: `flag_key`, `result`, `source`)
+- [x] `experiment_evaluations_total` Prometheus counter (labels: `experiment_id`, `cohort`)
+- [x] `campaign_transitions_total` Prometheus counter — API-side (label: `from`, `to`)
+- [x] `campaigns_processed_total` Prometheus counter — worker-side (labels: `action`, `result`)
 - [x] PostHog SDK integrated in `apps/web/` (`posthog-js`)
 - [x] Frontend events: `page_viewed`, `dashboard_loaded`, `flag_created`, `flag_toggled`, `flag_deleted`
 - [x] Grafana panel for Top 10 flag evaluation rate
 - [ ] PostHog funnel dashboards (requires PostHog account setup)
 - [ ] GA4 integration (optional — documented but not implemented)
 - [ ] Stale flag alerting rule
+- [ ] Grafana dashboard for campaign health (Panel 7 above)

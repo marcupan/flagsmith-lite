@@ -17,6 +17,7 @@ import { overridesRoutes } from "./routes/overrides.js";
 import { webhooksRoutes } from "./routes/webhooks.js";
 import { adminRoutes } from "./routes/admin.js";
 import { experimentsRoutes } from "./routes/experiments.js";
+import { campaignsRoutes } from "./routes/campaigns.js";
 import {
   registry,
   httpRequestDuration,
@@ -154,6 +155,7 @@ export async function buildServer(opts: BuildServerOptions) {
         await authed.register(webhooksRoutes, { prefix: "/webhooks" });
         await authed.register(adminRoutes, { prefix: "/admin" });
         await authed.register(experimentsRoutes, { prefix: "/experiments" });
+        await authed.register(campaignsRoutes, { prefix: "/campaigns" });
       });
     },
     { prefix: "/api/v1" },

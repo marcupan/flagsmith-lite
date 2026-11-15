@@ -1,15 +1,23 @@
 /**
- * Standalone webhook delivery worker.
+ * Standalone worker process.
  *
- * Polls for pending/retrying deliveries and processes them.
+ * Polls for two kinds of pending work on each tick:
+ *   1. Webhook deliveries (pending / retrying)
+ *   2. Due campaigns (scheduled → enable, active → disable)
+ *
  * Runs as a separate process from the API server — same codebase,
  * different entry point. This is the pattern Docker Compose uses:
  *   api:    pnpm exec tsx src/index.ts
  *   worker: pnpm exec tsx src/worker.ts
+ *
+ * Each tick processes both kinds independently: failures in one don't block
+ * the other, so a broken webhook consumer can't delay campaign execution.
  */
 
 import pino from "pino";
 
+import { createCache } from "./cache.js";
+import { processDueCampaigns } from "./campaign-service.js";
 import { createDb } from "./db.js";
 import { processPendingDeliveries } from "./delivery-service.js";
 
@@ -27,7 +35,12 @@ async function main() {
 
   const db = createDb(databaseUrl);
 
-  logger.info({ pollInterval: POLL_INTERVAL_MS }, "Worker started");
+  // Cache is optional — if Redis isn't configured, campaigns still execute;
+  // stale reads just persist for up to the per-entry TTL (30s).
+  const redisUrl = process.env.REDIS_URL;
+  const cache = redisUrl ? createCache(redisUrl) : null;
+
+  logger.info({ pollInterval: POLL_INTERVAL_MS, cacheEnabled: cache !== null }, "Worker started");
 
   // Graceful shutdown
   let running = true;
@@ -41,6 +54,9 @@ async function main() {
   process.on("SIGTERM", shutdown);
 
   while (running) {
+    // Deliveries and campaigns are independent — a failure in one shouldn't
+    // stop the other. Wrapping each in its own try/catch is more resilient
+    // than a single top-level catch that abandons the tick on first error.
     try {
       const processed = await processPendingDeliveries(db, logger);
 
@@ -48,7 +64,17 @@ async function main() {
         logger.info({ processed }, "Delivery batch completed");
       }
     } catch (err) {
-      logger.error({ err }, "Worker poll cycle failed");
+      logger.error({ err }, "Delivery poll cycle failed");
+    }
+
+    try {
+      const processed = await processDueCampaigns(db, cache, logger);
+
+      if (processed > 0) {
+        logger.info({ processed }, "Campaign batch completed");
+      }
+    } catch (err) {
+      logger.error({ err }, "Campaign poll cycle failed");
     }
 
     // Wait before the next poll
