@@ -22,14 +22,14 @@ Turborepo.
 
 - **Webhook delivery subsystem** — subscription CRUD, queue-based worker, HMAC signing
 - **Explicit state machine** — `pending → sending → delivered/retrying/failed → dead` with transition validation
-- **Reliability patterns** — exponential backoff retry (5 attempts), per-domain circuit breaker, dead-letter
+- **Reliability patterns** — retry with a 5-attempt cap, per-domain circuit breaker, dead-letter with manual replay (exponential backoff is designed in ADR-004/005; implementation scheduled — see ROADMAP-2026-08)
 - **Structured logging** — Pino JSON logs with correlation ID propagation across API → worker → consumer
 - **Scope management** — explicit included/excluded features with rationale (SCOPE.md, EFFORT-IMPACT.md)
 
 ### Phase 3: Delivery and Operations
 
 - **CI/CD pipeline** — GitHub Actions with 5 stages, concurrency control, Docker smoke tests
-- **Observability** — 10 Prometheus metrics, Grafana dashboard (10 panels), 6 SLO definitions, 6 alert rules
+- **Observability** — 13 custom Prometheus metrics, Grafana dashboard (13 panels incl. 3 SLO burn-rate), 6 SLO definitions, 6 alert rules
 - **Incident response** — 2 simulation scripts (SEV2 DB overload, SEV3 consumer outage), 2 blameless postmortems, 6
   implemented action items
 - **Developer productivity** — DX audit with measurements, CLI tooling (5 commands), setup/seed scripts
@@ -63,7 +63,7 @@ Turborepo.
 | System design             | Webhook delivery architecture with queue, retry, circuit breaker       |
 | Technical decision-making | 5 ADRs with context, alternatives, consequences                        |
 | Scope management          | Explicit non-goals with rationale, effort/impact quadrant              |
-| Observability             | 10 metrics, 6 alerts, Grafana dashboard, SLO definitions               |
+| Observability             | 13 custom metrics, 6 alerts, Grafana dashboard, SLO definitions        |
 | Incident response         | 2 simulations, blameless postmortems, 6 implemented action items       |
 | Performance analysis      | k6 load test, bottleneck identification, prioritized recommendations   |
 | Technical communication   | RFC, vision doc, onboarding guide, runbook                             |

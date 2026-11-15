@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted
+Accepted — **implementation pending** (status clarified 2026-08-17: pg-boss is not
+installed yet; the current worker is a hand-rolled 2 s poll with no locking and no
+backoff scheduling — see `delivery-service.ts`. Implementation is Phase A of
+[ROADMAP-2026-08](../ROADMAP-2026-08.md).)
 
 ## Context
 

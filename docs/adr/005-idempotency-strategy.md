@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted
+Accepted — **implementation pending** (status clarified 2026-08-17: the
+single-consumer guarantee this ADR relies on does not exist yet — pg-boss is not
+installed and the poll queries use no `FOR UPDATE SKIP LOCKED`, so the worker is
+safe only as a single instance. Implementation is Phase A of
+[ROADMAP-2026-08](../ROADMAP-2026-08.md).)
 
 ## Context
 

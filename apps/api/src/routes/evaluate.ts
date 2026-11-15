@@ -98,7 +98,7 @@ function buildResponse(opts: {
     flagEvaluationsByKey.inc({
       flag_key: opts.flagKey,
       result: enabled ? "enabled" : "disabled",
-      source: opts.valueSource,
+      source: opts.source,
     });
 
     return {
@@ -128,7 +128,7 @@ function buildResponse(opts: {
   flagEvaluationsByKey.inc({
     flag_key: opts.flagKey,
     result: result.enabled ? "enabled" : "disabled",
-    source: opts.valueSource,
+    source: opts.source,
   });
 
   return {

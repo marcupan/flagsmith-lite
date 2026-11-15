@@ -19,3 +19,6 @@ node_modules
 
 # Local-only study/learning materials (not pushed to GitHub)
 docs/*-study/
+
+# Lab scripts — local dev only, not portfolio code
+scripts/labs/

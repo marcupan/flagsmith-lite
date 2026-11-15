@@ -1,6 +1,6 @@
 # RFC-001: Environment Model for Feature Flags
 
-**Status:** Open
+**Status:** Implemented (Phase 4.2 — `flag_overrides` table, migration `0005_add_flag_overrides.sql`; decision recorded in [ADR-003](../adr/003-environment-model.md))
 **Author:** marcupan
 **Date:** 2026-03-22
 
