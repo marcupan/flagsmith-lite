@@ -64,6 +64,13 @@
       "when": 1775952000000,
       "tag": "0008_add_campaigns",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794747729344,
+      "tag": "0009_add_delivery_state_index",
+      "breakpoints": true
     }
   ]
 }

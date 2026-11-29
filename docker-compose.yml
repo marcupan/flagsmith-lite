@@ -35,6 +35,8 @@ services:
       - REDIS_URL=${REDIS_URL:-redis://cache:6379}
       - CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:5173}
       - API_KEY=${API_KEY:-local-dev-key}
+      # Local webhooks target n8n on the compose network — allow private hosts here only
+      - WEBHOOK_ALLOW_PRIVATE_URLS=${WEBHOOK_ALLOW_PRIVATE_URLS:-true}
     depends_on:
       db:
         condition: service_healthy

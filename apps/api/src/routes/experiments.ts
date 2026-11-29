@@ -448,14 +448,17 @@ export const experimentsRoutes: FastifyPluginAsync = async (fastify) => {
         .update(flags)
         .set({ enabled: true, rolloutPercentage: 100, updatedAt: endDate })
         .where(eq(flags.key, row.flagKey));
-      await invalidateAllEnvCaches(fastify.cache, row.flagKey, fastify.log);
     } else if (request.body.conclusion === "rollback") {
       await fastify.db
         .update(flags)
         .set({ enabled: false, updatedAt: endDate })
         .where(eq(flags.key, row.flagKey));
-      await invalidateAllEnvCaches(fastify.cache, row.flagKey, fastify.log);
     }
+
+    // Always invalidate: the cached evaluate payload embeds the running
+    // experiment, so even "inconclusive" (flag untouched) would keep serving
+    // cohorts for up to the cache TTL after the experiment ended.
+    await invalidateAllEnvCaches(fastify.cache, row.flagKey, fastify.log);
 
     const apiKey = request.headers["x-api-key"] as string;
     void recordAudit(

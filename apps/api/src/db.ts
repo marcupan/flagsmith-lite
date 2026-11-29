@@ -4,8 +4,8 @@ import * as schema from "./schema.js";
 
 export type Db = ReturnType<typeof createDb>;
 
-// Module-level reference for pool metrics
-let activeSql: ReturnType<typeof postgres> | null = null;
+/** Pool size per process. Exported so the pool-size gauge reports the real value. */
+export const DB_POOL_MAX = 10;
 
 export function createDb(url: string) {
   // SSL matrix:
@@ -16,24 +16,27 @@ export function createDb(url: string) {
 
   const client = postgres(url, {
     ssl,
-    max: 10,
+    max: DB_POOL_MAX,
     idle_timeout: 20,
     connect_timeout: 10,
   });
 
-  activeSql = client;
-
-  return drizzle(client, { schema });
+  return Object.assign(drizzle(client, { schema }), {
+    /** Close the pool — used by graceful shutdown so in-flight queries finish. */
+    close: () => client.end({ timeout: 5 }),
+  });
 }
 
 /**
- * Returns the number of currently active (in-use) connections.
- * Returns 0 if the pool has not been initialized.
+ * True when a Postgres error is a unique-constraint violation (SQLSTATE 23505).
+ * Drizzle wraps driver errors, so the code may sit on the error or its `cause`.
  */
-export function getPoolConnectionCount(): number {
-  if (!activeSql) {
-    return 0;
-  }
+export function isUniqueViolation(err: unknown): boolean {
+  const codeOf = (e: unknown) =>
+    e && typeof e === "object" && "code" in e ? (e as { code: unknown }).code : undefined;
 
-  return activeSql.options.max ?? 10;
+  return (
+    codeOf(err) === "23505" ||
+    (err instanceof Error && codeOf((err as Error & { cause?: unknown }).cause) === "23505")
+  );
 }

@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EvaluateResponse, Experiment, ExperimentResultsResponse } from "@project/shared";
 
 import { buildServer } from "../index.js";
 import { createDb } from "../db.js";
+import type { Cache } from "../cache.js";
 import { auditEvents, experiments, flagOverrides, flags } from "../schema.js";
 
 const db = createDb(process.env.DATABASE_URL!);
@@ -400,5 +401,55 @@ describe("experiment results endpoint", () => {
     const total = body.control.evaluations + body.variant.evaluations + body.holdout.evaluations;
     expect(total).toBeGreaterThanOrEqual(30);
     expect(body.durationHours).not.toBeNull();
+  });
+});
+
+describe("cache invalidation on conclude", () => {
+  it("invalidates the flag's cache even for an inconclusive result", async () => {
+    // The cached evaluate payload embeds the running experiment; without
+    // invalidation, cohorts keep being served after the experiment ends.
+    const del = vi.fn().mockResolvedValue(1);
+    const fakeCache = {
+      del,
+      get: vi.fn().mockResolvedValue(null),
+      set: vi.fn(),
+    } as unknown as Cache;
+    const cachedServer = await buildServer({
+      db,
+      cache: fakeCache,
+      apiKey: "test-api-key",
+      rateLimit: false,
+    });
+
+    try {
+      await createFlag("inconclusive-cache");
+      const exp = await createExperiment({
+        flagKey: "inconclusive-cache",
+        name: "Inconclusive",
+        hypothesis: "h",
+        primaryMetric: "m",
+      });
+      await cachedServer.inject({
+        method: "POST",
+        url: `/api/v1/experiments/${exp.id}/start`,
+        headers: authHeader,
+      });
+      del.mockClear();
+
+      const res = await cachedServer.inject({
+        method: "POST",
+        url: `/api/v1/experiments/${exp.id}/conclude`,
+        headers: authHeader,
+        payload: { conclusion: "inconclusive" },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(del).toHaveBeenCalledWith(
+        expect.stringContaining("inconclusive-cache"),
+        ...Array(3).fill(expect.stringContaining("inconclusive-cache")),
+      );
+    } finally {
+      await cachedServer.close();
+    }
   });
 });

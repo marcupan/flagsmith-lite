@@ -16,6 +16,8 @@ export default defineConfig({
       REDIS_URL: process.env.REDIS_URL ?? "redis://localhost:6379",
       API_KEY: process.env.API_KEY ?? "test-api-key",
       CORS_ORIGIN: process.env.CORS_ORIGIN ?? "http://localhost:3000",
+      // Tests register webhooks on localhost; the SSRF policy has its own tests.
+      WEBHOOK_ALLOW_PRIVATE_URLS: "true",
     },
     coverage: {
       provider: "v8",

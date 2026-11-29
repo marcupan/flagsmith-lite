@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createDb, type Db } from "./db.js";
+import { createDb, DB_POOL_MAX, type Db } from "./db.js";
 import { createCache, type Cache } from "./cache.js";
 import { resolveErrorResponse } from "./error-handler.js";
 import { authPlugin } from "./plugins/auth.js";
@@ -37,6 +37,11 @@ export interface BuildServerOptions {
 export async function buildServer(opts: BuildServerOptions) {
   const server = fastify({
     logger: { level: isProd ? "info" : "debug" },
+    // Behind a load balancer every client shares the proxy's IP, so the
+    // per-IP rate limit would throttle everyone together. Trust
+    // X-Forwarded-For only when explicitly enabled — otherwise any client
+    // could spoof it to dodge the limit.
+    trustProxy: process.env.TRUST_PROXY === "true",
     // Accept caller-supplied ID only if it looks like a safe identifier (UUID or
     // alphanumeric slug ≤ 64 chars). Arbitrary values are rejected to prevent log
     // injection — newlines or ANSI codes in IDs can forge entries in aggregators.
@@ -187,10 +192,35 @@ async function start() {
   const db = createDb(databaseUrl);
 
   // Expose pool size as Prometheus metric (Incident 001 action item)
-  dbPoolMaxConnections.set(10);
+  dbPoolMaxConnections.set(DB_POOL_MAX);
 
   const server = await buildServer({ db, cache, apiKey });
   const port = Number(process.env.PORT ?? 3000);
+
+  // Graceful shutdown: on SIGTERM (every deploy / pod eviction) stop accepting
+  // connections, let in-flight requests finish, then close the pools. Without
+  // this the process dies mid-request and callers see connection resets.
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    server.log.info({ signal }, "Shutting down API");
+
+    try {
+      await server.close();
+      await db.close();
+      cache?.disconnect();
+      process.exit(0);
+    } catch (err) {
+      server.log.error({ err }, "Error during shutdown");
+      process.exit(1);
+    }
+  };
+
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
 
   try {
     await server.listen({ port, host: "0.0.0.0" });

@@ -88,6 +88,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
+      # Redis is part of the evaluate read path — run the suite against it so the
+      # cache branch is exercised, not just the DB fallback.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -110,14 +121,14 @@ jobs:
         run: pnpm --filter @project/api test:integration
         env:
           DATABASE_URL: postgres://flagr:password@localhost:5432/flagr
-          REDIS_URL: ""
+          REDIS_URL: redis://localhost:6379
           API_KEY: test-api-key
 
       - name: API e2e tests
         run: pnpm --filter @project/api test:e2e
         env:
           DATABASE_URL: postgres://flagr:password@localhost:5432/flagr
-          REDIS_URL: ""
+          REDIS_URL: redis://localhost:6379
           API_KEY: test-api-key
 
   # ── Stage 3: Build + artifact upload ───────────────────────────────────

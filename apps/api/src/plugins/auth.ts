@@ -7,12 +7,16 @@ export interface AuthPluginOptions {
 }
 
 // Validates X-Api-Key header on all routes in the encapsulated scope.
-// Wrapped with fastify-plugin, so the preHandler hook escapes encapsulation
-// and applies to sibling plugins registered in the same parent scope.
+// Wrapped with fastify-plugin, so the hook escapes encapsulation and applies
+// to sibling plugins registered in the same parent scope.
+//
+// onRequest (not preHandler): reject before the body is parsed and validated.
+// Otherwise an unauthenticated caller gets 400s that describe the schema,
+// and we spend CPU parsing bodies for requests we will refuse anyway.
 const authPluginFn: FastifyPluginAsync<AuthPluginOptions> = async (fastify, opts) => {
   const expected = Buffer.from(opts.apiKey);
 
-  fastify.addHook("preHandler", async (request, reply) => {
+  fastify.addHook("onRequest", async (request, reply) => {
     const provided = request.headers["x-api-key"];
 
     // Reject missing or multi-value headers before constant-time compare

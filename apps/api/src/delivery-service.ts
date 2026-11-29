@@ -9,7 +9,7 @@
  */
 
 import { createHmac } from "node:crypto";
-import { eq, and } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { type WebhookEventType, transition, type WebhookPayload } from "@project/shared";
 import { flags, webhookSubscriptions, webhookDeliveries, deliveryTransitions } from "./schema.js";
 import type { Db } from "./db.js";
@@ -31,6 +31,14 @@ class HttpError extends Error {
 const MAX_ATTEMPTS = 5;
 const BACKOFF_BASE_MS = 1000;
 const DELIVERY_TIMEOUT_MS = 10_000;
+/** Max deliveries handled per worker tick — bounds tick time and memory. */
+const BATCH_SIZE = 100;
+/**
+ * A row still in `sending` this long after its last update belongs to a
+ * worker that died mid-attempt. Must be well above DELIVERY_TIMEOUT_MS so a
+ * live (slow) attempt is never reclaimed.
+ */
+const STALE_SENDING_MS = 5 * 60_000;
 
 // ── Enqueue ──────────────────────────────────────────────────────────────
 
@@ -206,6 +214,10 @@ export async function processDelivery(db: Db, deliveryId: number, logger?: Logge
         },
         body,
         signal: controller.signal,
+        // Never follow redirects: a public URL could 302 to an internal host
+        // (e.g. 169.254.169.254) and bypass the SSRF policy checked at
+        // registration. A redirect is treated as a permanent failure below.
+        redirect: "manual",
       });
 
       clearTimeout(timeout);
@@ -228,9 +240,11 @@ export async function processDelivery(db: Db, deliveryId: number, logger?: Logge
       deliveriesTotal.inc({ state: "delivered" });
       deliveryAttempts.inc({ result: "success" });
       deliveryDuration.observe({ result: "success" }, (performance.now() - startTime) / 1000);
-    } else if (response.status >= 400 && response.status < 500) {
-      // 5. 4xx → failed (permanent) — does NOT trip breaker (not a server fault)
-      log?.warn({ status: response.status }, "Delivery permanently failed (4xx)");
+    } else {
+      // 5. 3xx/4xx → failed (permanent) — does NOT trip breaker (not a server
+      //    fault). 3xx lands here because redirects are not followed; before
+      //    this branch was widened, a 3xx left the row stuck in `sending`.
+      log?.warn({ status: response.status }, "Delivery permanently failed (non-2xx, non-5xx)");
       await transitionDelivery(
         db,
         deliveryId,
@@ -239,7 +253,7 @@ export async function processDelivery(db: Db, deliveryId: number, logger?: Logge
         `HTTP ${response.status} (permanent)`,
         { attempts: attemptNumber, lastError: `HTTP ${response.status}` },
       );
-      await transitionDelivery(db, deliveryId, "failed", "dead", "4xx is not retryable");
+      await transitionDelivery(db, deliveryId, "failed", "dead", "Non-retryable status");
 
       deliveriesTotal.inc({ state: "dead" });
       deliveryAttempts.inc({ result: "failure" });
@@ -247,8 +261,20 @@ export async function processDelivery(db: Db, deliveryId: number, logger?: Logge
     }
   } catch (err) {
     if (err instanceof CircuitOpenError) {
+      // No request left this process, so it is not an attempt: defer without
+      // spending the retry budget. Otherwise 5 ticks of an open breaker would
+      // kill the delivery before the consumer was ever contacted.
       log?.warn({ domain }, "Circuit open — deferring delivery");
-      await handleRetry(db, deliveryId, attemptNumber, `Circuit open for ${domain}`);
+      await transitionDelivery(
+        db,
+        deliveryId,
+        "sending",
+        "retrying",
+        `Circuit open for ${domain}`,
+        {
+          lastError: `Circuit open for ${domain}`,
+        },
+      );
     } else if (err instanceof HttpError) {
       log?.error({ status: err.status, attempt: attemptNumber }, "Delivery failed (5xx)");
       await handleRetry(db, deliveryId, attemptNumber, `HTTP ${err.status}`);
@@ -305,28 +331,60 @@ async function handleRetry(
 // ── Poll-based worker ────────────────────────────────────────────────────
 
 /**
- * Process all pending and retrying deliveries.
+ * Return deliveries stuck in `sending` (worker died mid-attempt) to the
+ * retry path. The lost attempt is counted: a payload that crashes the worker
+ * every time must eventually go dead instead of looping forever.
+ *
+ * Single-worker only — with several workers a slow peer's live row could be
+ * reclaimed. Phase A (pg-boss) replaces this with lease-based locking.
+ */
+async function reclaimStaleSending(db: Db, logger?: Logger): Promise<number> {
+  const cutoff = new Date(Date.now() - STALE_SENDING_MS);
+  const stale = await db.query.webhookDeliveries.findMany({
+    where: and(eq(webhookDeliveries.state, "sending"), lt(webhookDeliveries.updatedAt, cutoff)),
+    orderBy: [asc(webhookDeliveries.id)],
+    limit: BATCH_SIZE,
+  });
+
+  for (const delivery of stale) {
+    logger?.warn({ deliveryId: delivery.id }, "Reclaiming delivery stuck in sending");
+    await handleRetry(
+      db,
+      delivery.id,
+      delivery.attempts + 1,
+      "Worker stopped mid-attempt (reclaimed)",
+    );
+  }
+
+  return stale.length;
+}
+
+/**
+ * Process up to BATCH_SIZE pending and retrying deliveries, oldest first.
  * In a real system, pg-boss would handle this. For now, we use a simple
  * poll-based approach that can be called on a timer or after flag changes.
  *
  * Returns the number of deliveries processed.
  */
 export async function processPendingDeliveries(db: Db, logger?: Logger): Promise<number> {
-  const pending = await db.query.webhookDeliveries.findMany({
-    where: and(eq(webhookDeliveries.state, "pending")),
+  await reclaimStaleSending(db, logger);
+
+  const batch = await db.query.webhookDeliveries.findMany({
+    where: or(eq(webhookDeliveries.state, "pending"), eq(webhookDeliveries.state, "retrying")),
+    orderBy: [asc(webhookDeliveries.id)],
+    limit: BATCH_SIZE,
   });
 
-  const retrying = await db.query.webhookDeliveries.findMany({
-    where: and(eq(webhookDeliveries.state, "retrying")),
-  });
-
-  const all = [...pending, ...retrying];
-
-  queueDepth.set(all.length);
+  // Gauge reports the real backlog, not just this batch.
+  const [{ depth }] = await db
+    .select({ depth: sql<number>`count(*)::int` })
+    .from(webhookDeliveries)
+    .where(inArray(webhookDeliveries.state, ["pending", "retrying"]));
+  queueDepth.set(depth);
 
   let processed = 0;
 
-  for (const delivery of all) {
+  for (const delivery of batch) {
     await processDelivery(db, delivery.id, logger);
     processed++;
   }

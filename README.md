@@ -84,12 +84,12 @@ Webhook delivery flow:
 
 ## Key Decisions
 
-| Decision             | Choice                             | Record                                          |
-| -------------------- | ---------------------------------- | ----------------------------------------------- |
-| API style            | REST + Fastify + shared TS types   | [ADR-001](docs/adr/001-api-style.md)            |
-| DB schema            | Single `flags` table, boolean-only | [ADR-002](docs/adr/002-db-schema-strategy.md)   |
-| Environment model    | Per-env overrides (implemented)    | [ADR-003](docs/adr/003-environment-model.md)    |
-| Queue technology     | pg-boss — decided, not yet implemented | [ADR-004](docs/adr/004-queue-technology.md)     |
+| Decision             | Choice                                                   | Record                                          |
+| -------------------- | -------------------------------------------------------- | ----------------------------------------------- |
+| API style            | REST + Fastify + shared TS types                         | [ADR-001](docs/adr/001-api-style.md)            |
+| DB schema            | Single `flags` table, boolean-only                       | [ADR-002](docs/adr/002-db-schema-strategy.md)   |
+| Environment model    | Per-env overrides (implemented)                          | [ADR-003](docs/adr/003-environment-model.md)    |
+| Queue technology     | pg-boss — decided, not yet implemented                   | [ADR-004](docs/adr/004-queue-technology.md)     |
 | Idempotency strategy | `SKIP LOCKED` via pg-boss — decided, not yet implemented | [ADR-005](docs/adr/005-idempotency-strategy.md) |
 
 ## API
@@ -302,5 +302,4 @@ webhooks, typed flag values (string/number/JSON). Each exclusion has a documente
 
 ## License
 
-`package.json` declares `ISC`, but no `LICENSE` file exists at the repo root yet —
-add one that matches before treating this as reusable/redistributable code.
+[ISC](LICENSE).

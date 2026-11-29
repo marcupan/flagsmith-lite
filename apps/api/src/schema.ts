@@ -64,22 +64,30 @@ export const webhookSubscriptions = pgTable("webhook_subscriptions", {
 
 // ── Webhook Deliveries ───────────────────────────────────────────────────
 
-export const webhookDeliveries = pgTable("webhook_deliveries", {
-  id: serial("id").primaryKey(),
-  subscriptionId: integer("subscription_id")
-    .notNull()
-    .references(() => webhookSubscriptions.id, { onDelete: "cascade" }),
-  flagKey: text("flag_key").notNull(),
-  eventType: text("event_type").notNull(),
-  /** Delivery state machine: pending → sending → delivered|retrying|failed → dead */
-  state: text("state").notNull().default("pending"),
-  attempts: integer("attempts").notNull().default(0),
-  lastError: text("last_error"),
-  /** End-to-end trace ID linking API request → enqueue → worker → delivery */
-  correlationId: text("correlation_id").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: serial("id").primaryKey(),
+    subscriptionId: integer("subscription_id")
+      .notNull()
+      .references(() => webhookSubscriptions.id, { onDelete: "cascade" }),
+    flagKey: text("flag_key").notNull(),
+    eventType: text("event_type").notNull(),
+    /** Delivery state machine: pending → sending → delivered|retrying|failed → dead */
+    state: text("state").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    /** End-to-end trace ID linking API request → enqueue → worker → delivery */
+    correlationId: text("correlation_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The worker polls by state every tick; delivered/dead rows accumulate
+    // forever, so without this index each poll is a full table scan.
+    index("idx_webhook_deliveries_state").on(table.state, table.id),
+  ],
+);
 
 // ── Delivery Transitions (audit log) ─────────────────────────────────────
 

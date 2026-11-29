@@ -3,11 +3,13 @@
  *
  * `campaign-service.ts` documents (in comments) two important properties:
  *
- *   1. "Self-healing" — if the worker crashes between flipping the flag
- *      (step 1) and transitioning the campaign (step 2), the next tick will
- *      observe the half-applied state and complete the work.
+ *   1. "Self-healing" — if the flag is already in the target state while the
+ *      campaign still waits (an operator flipped it by hand, or a pre-transaction
+ *      worker crashed mid-way), the next tick converges without errors.
  *   2. "WHERE-clause idempotency" — terminal rows (completed, cancelled) are
  *      excluded by the worker's query, so a second tick is a no-op.
+ *   3. "Cancel wins the race" — the worker writes with compare-and-set on the
+ *      status it read, so a cancel landing between poll and write is kept.
  *
  * Without tests, these are aspirations. This file converts them into
  * verifiable contracts. We don't simulate crashes via fault injection —
@@ -21,7 +23,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
-import { processDueCampaigns } from "../campaign-service.js";
+import { applyCampaignAction, processDueCampaigns } from "../campaign-service.js";
 import { createDb } from "../db.js";
 import {
   auditEvents,
@@ -241,4 +243,44 @@ describe("campaign worker — incident replay", () => {
   // mode is either pre-empted by the FK (`flag_key`) or swallowed elsewhere.
   // Left as a future exercise: thread an injectable "side-effect runner" into
   // `executeEnable`/`executeDisable` and assert `lastError` populates.
+
+  describe("cancel racing the worker", () => {
+    it("keeps a cancel that lands between the worker's poll and its enable", async () => {
+      await seedFlag("race-enable", false);
+      const staleRow = await seedCampaign({ flagKey: "race-enable" });
+
+      // Operator cancels after the worker has already read the row as 'scheduled'
+      await db.update(campaigns).set({ status: "cancelled" }).where(eq(campaigns.id, staleRow.id));
+
+      const applied = await applyCampaignAction(db, null, staleRow, "enable", log);
+
+      expect(applied).toBe(false);
+      const campaign = await db.query.campaigns.findFirst({ where: eq(campaigns.id, staleRow.id) });
+      expect(campaign?.status).toBe("cancelled");
+      const flag = await db.query.flags.findFirst({ where: eq(flags.key, "race-enable") });
+      expect(flag?.enabled).toBe(false);
+    });
+
+    it("keeps a cancel that lands between the worker's poll and its disable", async () => {
+      await seedFlag("race-disable", true);
+      const staleRow = await seedCampaign({
+        flagKey: "race-disable",
+        status: "active",
+        enableAt: new Date(Date.now() - 60_000),
+        disableAt: new Date(Date.now() - 1000),
+        executedEnableAt: new Date(Date.now() - 60_000),
+      });
+
+      await db.update(campaigns).set({ status: "cancelled" }).where(eq(campaigns.id, staleRow.id));
+
+      const applied = await applyCampaignAction(db, null, staleRow, "disable", log);
+
+      expect(applied).toBe(false);
+      const campaign = await db.query.campaigns.findFirst({ where: eq(campaigns.id, staleRow.id) });
+      expect(campaign?.status).toBe("cancelled");
+      // Cancelling an active campaign must leave the flag on (documented route contract)
+      const flag = await db.query.flags.findFirst({ where: eq(flags.key, "race-disable") });
+      expect(flag?.enabled).toBe(true);
+    });
+  });
 });

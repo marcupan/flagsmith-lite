@@ -132,6 +132,25 @@ describe("POST /api/v1/webhooks", () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().url).toBe("http://localhost:9999/hook");
   });
+
+  it("rejects internal targets when private URLs are not allowed (SSRF guard)", async () => {
+    const previous = process.env.WEBHOOK_ALLOW_PRIVATE_URLS;
+    process.env.WEBHOOK_ALLOW_PRIVATE_URLS = "false";
+
+    try {
+      const res = await server.inject({
+        method: "POST",
+        url: "/api/v1/webhooks",
+        headers: authHeader,
+        payload: { ...validPayload, url: "http://169.254.169.254/latest/meta-data/" },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe("WEBHOOK_INVALID_URL");
+    } finally {
+      process.env.WEBHOOK_ALLOW_PRIVATE_URLS = previous;
+    }
+  });
 });
 
 // ── GET /api/v1/webhooks ─────────────────────────────────────────────────

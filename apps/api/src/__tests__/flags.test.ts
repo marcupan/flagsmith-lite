@@ -36,6 +36,32 @@ describe("GET /api/v1/flags", () => {
     expect(res.statusCode).toBe(401);
     expect(res.json().code).toBe("UNAUTHORIZED");
   });
+  it("returns 401 before validating the body for unauthenticated writes", async () => {
+    const res = await server.inject({
+      method: "POST",
+      url: "/api/v1/flags",
+      payload: { key: "INVALID KEY!", unknownField: true },
+    });
+
+    // Auth runs in onRequest: no schema details leak to callers without a key
+    expect(res.statusCode).toBe(401);
+    expect(res.json().code).toBe("UNAUTHORIZED");
+  });
+
+  it("returns 409, not 500, when two creates race for the same key", async () => {
+    const create = () =>
+      server.inject({
+        method: "POST",
+        url: "/api/v1/flags",
+        headers: authHeader,
+        payload: { key: "race-key", name: "Race" },
+      });
+
+    const statuses = (await Promise.all([create(), create(), create()])).map((r) => r.statusCode);
+
+    expect(statuses.filter((s) => s === 201)).toHaveLength(1);
+    expect(statuses.filter((s) => s === 409)).toHaveLength(2);
+  });
 });
 
 describe("POST /api/v1/flags", () => {

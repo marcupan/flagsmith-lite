@@ -12,6 +12,11 @@
  *     that was already transitioned will be skipped on the next pass because
  *     `isCampaignDue` only returns a non-null action for campaigns in a
  *     non-terminal state with a due timestamp.
+ *   - Race-safe against the API: the flag flip and the campaign transition run
+ *     in one transaction, and the transition is a compare-and-set on the
+ *     status the worker read (`WHERE id = ? AND status = ?`). If an operator
+ *     cancels the campaign between the poll and the write, the update matches
+ *     zero rows, the transaction does nothing, and the cancel wins.
  *   - Fire-and-forget webhooks: `enqueueDeliveries` writes rows; the worker
  *     itself will pick them up on a subsequent tick (deliveries and campaigns
  *     share the same poll loop).
@@ -58,7 +63,7 @@ async function invalidateFlagCache(
 
 // ── Enable / disable actions ─────────────────────────────────────────────
 
-interface CampaignRow {
+export interface CampaignRow {
   id: number;
   flagKey: string;
   status: string;
@@ -69,29 +74,29 @@ interface CampaignRow {
 
 /**
  * Execute the "enable" action for a due campaign.
+ * Returns false when the campaign changed state concurrently (e.g. cancelled).
  *
  * Side effects (in order):
- *   1. Flip the flag: `enabled = true`, optionally set `rolloutPercentage`
- *   2. Advance campaign state (→ active or → completed)
- *   3. Invalidate cache
- *   4. Audit log the transition
- *   5. Enqueue `campaign.activated` webhook
+ *   1. In one transaction: advance campaign state (→ active or → completed)
+ *      guarded by `status = 'scheduled'`, then flip the flag
+ *   2. Invalidate cache
+ *   3. Audit log the transition
+ *   4. Enqueue `campaign.activated` webhook
  *
- * Errors: any failure before step 2 rolls the whole thing back by virtue of
- * the state still being `scheduled` on the next tick. After step 2 but before
- * step 5, a crash leaves a stale delivery — acceptable (the flag is enabled,
- * the webhook just didn't fire; operator sees it missing in audit log).
+ * Errors: a failure inside step 1 rolls back both writes, so the campaign is
+ * still `scheduled` and the next tick retries. A crash after step 1 leaves
+ * the flag correct and only the webhook/audit missing (closed by Phase A's
+ * transactional enqueue).
  */
 async function executeEnable(
   db: Db,
   cache: Cache | null,
   campaign: CampaignRow,
   log?: Logger,
-): Promise<void> {
+): Promise<boolean> {
   const now = new Date();
   const nextStatus = postEnableStatus(campaign.disableAt);
 
-  // 1. Sync the flag
   const flagUpdate: Partial<typeof flags.$inferInsert> = {
     enabled: true,
     updatedAt: now,
@@ -101,24 +106,39 @@ async function executeEnable(
     flagUpdate.rolloutPercentage = campaign.targetRolloutPercentage;
   }
 
-  await db.update(flags).set(flagUpdate).where(eq(flags.key, campaign.flagKey));
+  // 1. Compare-and-set the campaign, then flip the flag — atomically
+  const transitioned = await db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(campaigns)
+      .set({
+        status: nextStatus,
+        executedEnableAt: now,
+        lastError: null,
+        updatedAt: now,
+      })
+      .where(and(eq(campaigns.id, campaign.id), eq(campaigns.status, "scheduled")))
+      .returning({ id: campaigns.id });
 
-  // 2. Transition the campaign
-  await db
-    .update(campaigns)
-    .set({
-      status: nextStatus,
-      executedEnableAt: now,
-      lastError: null,
-      updatedAt: now,
-    })
-    .where(eq(campaigns.id, campaign.id));
+    if (!updated) {
+      return false;
+    }
 
-  // 3. Cache invalidation
+    await tx.update(flags).set(flagUpdate).where(eq(flags.key, campaign.flagKey));
+
+    return true;
+  });
+
+  if (!transitioned) {
+    log?.info({ campaignId: campaign.id }, "Campaign changed concurrently — enable skipped");
+
+    return false;
+  }
+
+  // 2. Cache invalidation
   await invalidateFlagCache(cache, campaign.flagKey, log);
 
-  // 4. Audit log
-  void recordAudit(
+  // 3. Audit log (awaited so it lands before the webhook; never throws)
+  await recordAudit(
     db,
     {
       entityType: "campaign",
@@ -134,7 +154,7 @@ async function executeEnable(
     log,
   );
 
-  // 5. Webhook — "activated" for active campaigns, "completed" for enable-only
+  // 4. Webhook — "activated" for active campaigns, "completed" for enable-only
   const eventType: WebhookEventType =
     nextStatus === "completed" ? "campaign.completed" : "campaign.activated";
 
@@ -151,46 +171,64 @@ async function executeEnable(
   campaignTransitions.inc({ from: "scheduled", to: nextStatus });
 
   log?.info({ campaignId: campaign.id, flagKey: campaign.flagKey, nextStatus }, "Campaign enabled");
+
+  return true;
 }
 
 /**
  * Execute the "disable" action for a due campaign.
  *
  * This is only reachable from `active` state — campaigns that were never
- * enabled (stuck in scheduled) can't hit this path.
+ * enabled (stuck in scheduled) can't hit this path. Same compare-and-set
+ * transaction as enable; returns false when the campaign was cancelled
+ * concurrently, in which case the flag is left untouched.
  */
 async function executeDisable(
   db: Db,
   cache: Cache | null,
   campaign: CampaignRow,
   log?: Logger,
-): Promise<void> {
+): Promise<boolean> {
   const now = new Date();
 
-  // 1. Disable the flag (rollout percentage left as-is — campaign doesn't
-  //    remember what the flag was before, and restoring would need an extra
-  //    field we'd only use once)
-  await db
-    .update(flags)
-    .set({ enabled: false, updatedAt: now })
-    .where(eq(flags.key, campaign.flagKey));
+  // 1. Compare-and-set campaign → completed, then disable the flag. Rollout
+  //    percentage is left as-is — the campaign doesn't remember what the flag
+  //    was before, and restoring would need an extra field we'd only use once.
+  const transitioned = await db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(campaigns)
+      .set({
+        status: "completed",
+        executedDisableAt: now,
+        lastError: null,
+        updatedAt: now,
+      })
+      .where(and(eq(campaigns.id, campaign.id), eq(campaigns.status, "active")))
+      .returning({ id: campaigns.id });
 
-  // 2. Transition campaign → completed
-  await db
-    .update(campaigns)
-    .set({
-      status: "completed",
-      executedDisableAt: now,
-      lastError: null,
-      updatedAt: now,
-    })
-    .where(eq(campaigns.id, campaign.id));
+    if (!updated) {
+      return false;
+    }
 
-  // 3. Cache invalidation
+    await tx
+      .update(flags)
+      .set({ enabled: false, updatedAt: now })
+      .where(eq(flags.key, campaign.flagKey));
+
+    return true;
+  });
+
+  if (!transitioned) {
+    log?.info({ campaignId: campaign.id }, "Campaign changed concurrently — disable skipped");
+
+    return false;
+  }
+
+  // 2. Cache invalidation
   await invalidateFlagCache(cache, campaign.flagKey, log);
 
-  // 4. Audit log
-  void recordAudit(
+  // 3. Audit log (awaited so it lands before the webhook; never throws)
+  await recordAudit(
     db,
     {
       entityType: "campaign",
@@ -206,7 +244,7 @@ async function executeDisable(
     log,
   );
 
-  // 5. Webhook
+  // 4. Webhook
   await enqueueDeliveries(db, {
     flagKey: campaign.flagKey,
     eventType: "campaign.completed",
@@ -220,6 +258,25 @@ async function executeDisable(
   campaignTransitions.inc({ from: "active", to: "completed" });
 
   log?.info({ campaignId: campaign.id, flagKey: campaign.flagKey }, "Campaign disabled");
+
+  return true;
+}
+
+/**
+ * Apply one due action to a campaign row the caller has already read.
+ * Returns false when the row changed state since that read (nothing applied).
+ * Exported so tests can replay the "stale read" race deterministically.
+ */
+export async function applyCampaignAction(
+  db: Db,
+  cache: Cache | null,
+  campaign: CampaignRow,
+  action: "enable" | "disable",
+  log?: Logger,
+): Promise<boolean> {
+  return action === "enable"
+    ? executeEnable(db, cache, campaign, log)
+    : executeDisable(db, cache, campaign, log);
 }
 
 // ── Worker entry point ───────────────────────────────────────────────────
@@ -288,13 +345,9 @@ export async function processDueCampaigns(
     }
 
     try {
-      if (action === "enable") {
-        await executeEnable(db, cache, row, log);
-      } else {
-        await executeDisable(db, cache, row, log);
+      if (await applyCampaignAction(db, cache, row, action, log)) {
+        processed++;
       }
-
-      processed++;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unknown error";
       log?.error({ err: message, campaignId: row.id, action }, "Campaign processing failed");

@@ -26,12 +26,20 @@ import type { FlagKey, Timestamp } from "./branded.js";
 // ── Health ──────────────────────────────────────────────────────────────
 
 /** Response shape for `GET /health`. */
+/** Result of probing one dependency. `skipped` = not configured (e.g. no REDIS_URL). */
+export type DependencyStatus = "ok" | "down" | "skipped";
+
 export interface HealthResponse {
-  status: "ok";
+  /** `unavailable` (HTTP 503) when any configured dependency is down */
+  status: "ok" | "unavailable";
   /** Semantic version from `API_VERSION` constant */
   version: string;
   /** ISO 8601 timestamp of response generation */
   timestamp: Timestamp;
+  checks: {
+    database: DependencyStatus;
+    cache: DependencyStatus;
+  };
 }
 
 // ── Flags ───────────────────────────────────────────────────────────────

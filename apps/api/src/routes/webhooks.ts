@@ -11,11 +11,15 @@ import {
 import { webhookNotFound, webhookInvalidUrl, webhookInvalidEvents } from "../errors.js";
 import { toWebhookResponse, toDeliveryResponse, toTransitionResponse } from "../mappers.js";
 import { webhookSubscriptions, webhookDeliveries, deliveryTransitions } from "../schema.js";
+import { checkWebhookUrl } from "../webhook-url.js";
 
-const URL_RE = /^https?:\/\/.+/;
-
-function isValidWebhookUrl(url: string): boolean {
-  return URL_RE.test(url);
+/**
+ * Private/internal targets are refused unless explicitly allowed — local dev
+ * and tests point webhooks at localhost / the compose network (n8n).
+ * Read per request so the flag can be toggled without a restart in tests.
+ */
+function allowPrivateWebhookUrls(): boolean {
+  return process.env.WEBHOOK_ALLOW_PRIVATE_URLS === "true";
 }
 
 function areValidEvents(events: unknown[]): events is WebhookEventType[] {
@@ -52,8 +56,9 @@ export const webhooksRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const { url, events, secret } = request.body;
 
-      if (!isValidWebhookUrl(url)) {
-        throw webhookInvalidUrl(url);
+      const urlCheck = checkWebhookUrl(url, { allowPrivate: allowPrivateWebhookUrls() });
+      if (!urlCheck.ok) {
+        throw webhookInvalidUrl(`${url} (${urlCheck.reason})`);
       }
 
       if (!areValidEvents(events)) {

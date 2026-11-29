@@ -3,7 +3,13 @@ import { eq } from "drizzle-orm";
 import { buildServer } from "../index.js";
 import { createDb } from "../db.js";
 import { webhookSubscriptions, webhookDeliveries, deliveryTransitions, flags } from "../schema.js";
-import { enqueueDeliveries, processDelivery, signPayload } from "../delivery-service.js";
+import {
+  enqueueDeliveries,
+  processDelivery,
+  processPendingDeliveries,
+  signPayload,
+} from "../delivery-service.js";
+import { clearBreakers, getBreaker } from "../circuit-breaker.js";
 
 const db = createDb(process.env.DATABASE_URL!);
 let server: Awaited<ReturnType<typeof buildServer>>;
@@ -515,5 +521,105 @@ describe("GET /api/v1/webhooks/:id/deliveries", () => {
     });
 
     expect(res.statusCode).toBe(404);
+  });
+});
+
+// ── Worker recovery paths ───────────────────────────────────────────────
+
+describe("worker recovery paths", () => {
+  async function seedDelivery(url: string, state: string, updatedAt = new Date()) {
+    const [sub] = await db
+      .insert(webhookSubscriptions)
+      .values({ url, secret: "test-secret-long-enough", events: ["flag.toggled"], active: true })
+      .returning();
+
+    const [delivery] = await db
+      .insert(webhookDeliveries)
+      .values({
+        subscriptionId: sub.id,
+        flagKey: "dark-mode",
+        eventType: "flag.toggled",
+        state,
+        correlationId: "test-correlation-id",
+        updatedAt,
+      })
+      .returning();
+
+    return delivery;
+  }
+
+  it("an open circuit defers the delivery without spending an attempt", async () => {
+    const breaker = getBreaker("open.example.com");
+    for (let i = 0; i < 5; i++) {
+      await breaker.execute(() => Promise.reject(new Error("down"))).catch(() => undefined);
+    }
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const delivery = await seedDelivery("https://open.example.com/hook", "pending");
+    await processDelivery(db, delivery.id);
+
+    const updated = await db.query.webhookDeliveries.findFirst({
+      where: eq(webhookDeliveries.id, delivery.id),
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(updated!.state).toBe("retrying");
+    expect(updated!.attempts).toBe(0);
+
+    clearBreakers();
+    vi.restoreAllMocks();
+  });
+
+  it("reclaims a delivery left in sending by a dead worker and counts the lost attempt", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("err", { status: 500 }));
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60_000);
+    const stuck = await seedDelivery("https://stuck.example.com/hook", "sending", tenMinutesAgo);
+
+    await processPendingDeliveries(db);
+
+    const transitions = await db.query.deliveryTransitions.findMany({
+      where: eq(deliveryTransitions.deliveryId, stuck.id),
+    });
+    expect(transitions.map((t) => t.reason)).toContain(
+      "Attempt 1/5: Worker stopped mid-attempt (reclaimed)",
+    );
+    const updated = await db.query.webhookDeliveries.findFirst({
+      where: eq(webhookDeliveries.id, stuck.id),
+    });
+    // Reclaimed (attempt 1) and then retried in the same tick (attempt 2 → 500)
+    expect(updated!.state).toBe("retrying");
+    expect(updated!.attempts).toBe(2);
+
+    vi.restoreAllMocks();
+  });
+
+  it("does not follow redirects and treats a 3xx as a permanent failure", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }),
+      );
+    const delivery = await seedDelivery("https://redirect.example.com/hook", "pending");
+
+    await processDelivery(db, delivery.id);
+
+    expect(fetchSpy.mock.calls[0][1]?.redirect).toBe("manual");
+    const updated = await db.query.webhookDeliveries.findFirst({
+      where: eq(webhookDeliveries.id, delivery.id),
+    });
+    expect(updated!.state).toBe("dead");
+    expect(updated!.lastError).toBe("HTTP 302");
+
+    vi.restoreAllMocks();
+  });
+
+  it("leaves a recent sending row alone — it may still be in flight", async () => {
+    const live = await seedDelivery("https://live.example.com/hook", "sending");
+
+    await processPendingDeliveries(db);
+
+    const updated = await db.query.webhookDeliveries.findFirst({
+      where: eq(webhookDeliveries.id, live.id),
+    });
+    expect(updated!.state).toBe("sending");
   });
 });

@@ -41,9 +41,14 @@ curl -s http://localhost:3000/health | jq .
 {
   "status": "ok",
   "version": "1.0.0",
-  "timestamp": "2026-03-21T12:00:00.000Z"
+  "timestamp": "2026-03-21T12:00:00.000Z",
+  "checks": { "database": "ok", "cache": "ok" }
 }
 ```
+
+Probes Postgres (`select 1`) and, when `REDIS_URL` is set, Redis (`PING`), each with a
+2 s timeout. Any configured dependency down → **503** with `"status": "unavailable"` and
+the failing check marked `"down"`. An unconfigured cache reports `"skipped"`.
 
 ---
 
@@ -362,7 +367,14 @@ Returns `409 CAMPAIGN_INVALID_STATE` if campaign is already `completed` or `canc
 
 ### Webhooks
 
-Consumers receive `POST` notifications when flags change. Payloads are signed with HMAC-SHA256 (`X-Webhook-Signature` header). Delivery is handled by the worker process with retry (exponential backoff, 5 attempts), per-domain circuit breaker, and a dead-letter state.
+Consumers receive `POST` notifications when flags change. Payloads are signed with HMAC-SHA256 (`X-Webhook-Signature` header). Delivery is handled by the worker process with retry (5 attempts on the worker's poll interval; exponential backoff ships with Phase A), per-domain circuit breaker (an open circuit defers delivery without spending an attempt), and a dead-letter state.
+
+**URL policy (SSRF guard):** only `http`/`https`, no credentials in the URL, and no
+private or internal targets — loopback, RFC 1918, link-local (incl. `169.254.169.254`),
+CGNAT, IPv6 local ranges, `localhost`, `*.internal`, `*.local` → `400 WEBHOOK_INVALID_URL`.
+Local development opts out with `WEBHOOK_ALLOW_PRIVATE_URLS=true` (set in
+`docker-compose.yml` for n8n). Hostnames that resolve to private IPs are not checked
+yet (DNS rebinding — Phase D).
 
 | Endpoint                                                  | Description                             |
 | --------------------------------------------------------- | --------------------------------------- |

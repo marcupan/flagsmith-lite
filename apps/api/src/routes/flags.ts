@@ -7,7 +7,7 @@ import { flags } from "../schema.js";
 import { enqueueDeliveries } from "../delivery-service.js";
 import { invalidateAllEnvCaches } from "./overrides.js";
 import { recordAudit, diffChanges, hashActor } from "../audit.js";
-import type { Db } from "../db.js";
+import { isUniqueViolation, type Db } from "../db.js";
 import type { Cache } from "../cache.js";
 
 declare module "fastify" {
@@ -68,14 +68,9 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
     "/",
     { schema: createFlagSchema },
     async (request, reply) => {
-      const existing = await fastify.db.query.flags.findFirst({
-        where: eq(flags.key, request.body.key),
-      });
-
-      if (existing) {
-        throw flagKeyExists(request.body.key);
-      }
-
+      // No "check, then insert": two concurrent creates would both pass the
+      // check and the loser would surface as a 500. The unique index on
+      // flags.key is the single source of truth — map its violation to 409.
       const [row] = await fastify.db
         .insert(flags)
         .values({
@@ -85,7 +80,14 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
           description: request.body.description ?? null,
           rolloutPercentage: request.body.rolloutPercentage ?? 100,
         })
-        .returning();
+        .returning()
+        .catch((err: unknown) => {
+          if (isUniqueViolation(err)) {
+            throw flagKeyExists(request.body.key);
+          }
+
+          throw err;
+        });
 
       // Fire-and-forget: audit write failure never blocks the response
       const apiKey = request.headers["x-api-key"] as string;

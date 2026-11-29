@@ -14,12 +14,12 @@
 
 Close the gap between documentation claims and code before building on top.
 
-- [ ] Commit and push the campaigns slice (currently local-only: 16 modified + 11 untracked files; GitHub HEAD predates it).
+- [x] Commit and push the campaigns slice (`f129bc4`, pushed; verified 2026-11-29).
 - [x] ADR-004 / ADR-005 status updated to "Accepted — implementation pending" (2026-08-17).
 - [x] README/PORTFOLIO: stop claiming exponential backoff / Hetzner deploy until real (2026-08-17).
 - [ ] Remove `flagsmith-lite-backup.sql` from the repo; add a `LICENSE` file (README already flags it).
-- [ ] `test:integration` currently lists only 6 files — include the audit, overrides, experiments, campaigns suites so CI runs the full set.
-- [ ] `/health` returns a static 200 — probe Postgres (and Redis when configured), return 503 on failure, matching what the runbook assumes.
+- [x] `test:integration` currently lists only 6 files — include the audit, overrides, experiments, campaigns suites so CI runs the full set.
+- [x] `/health` returns a static 200 — probe Postgres (and Redis when configured), return 503 on failure, matching what the runbook assumes.
 
 **Done when:** GitHub HEAD matches README claims; CI runs the full integration suite.
 

@@ -187,12 +187,22 @@ export const campaignsRoutes: FastifyPluginAsync = async (fastify) => {
       throw campaignInvalidState(existing.status, "cancelled");
     }
 
+    // Compare-and-set on the status we just validated: if the worker moved the
+    // campaign (e.g. active → completed) in between, this matches zero rows
+    // and we report the real current state instead of overwriting it.
     const now = new Date();
     const [row] = await fastify.db
       .update(campaigns)
       .set({ status: "cancelled", updatedAt: now })
-      .where(eq(campaigns.id, id))
+      .where(and(eq(campaigns.id, id), eq(campaigns.status, fromStatus)))
       .returning();
+
+    if (!row) {
+      const current = await fastify.db.query.campaigns.findFirst({
+        where: eq(campaigns.id, id),
+      });
+      throw campaignInvalidState(current?.status ?? fromStatus, "cancelled");
+    }
 
     // Invalidate cache as a safety net — if the flag was toggled by the
     // campaign and we're in a half-applied state, this avoids serving stale

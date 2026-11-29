@@ -6,7 +6,8 @@
     "cli": "src/index.ts"
   },
   "scripts": {
-    "build": "tsc"
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "commander": "^13.1.0"
