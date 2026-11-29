@@ -175,11 +175,33 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
         rolloutPercentage: existing.rolloutPercentage,
       };
 
-      const [row] = await fastify.db
-        .update(flags)
-        .set(updates)
-        .where(eq(flags.key, request.params.key))
-        .returning();
+      // Flag update and webhook deliveries commit together: either the change
+      // and its notifications both exist, or neither does. An enqueue failure
+      // therefore fails the request (500) and leaves the flag unchanged.
+      const { row, enqueued } = await fastify.db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(flags)
+          .set(updates)
+          .where(eq(flags.key, request.params.key))
+          .returning();
+
+        // Only an explicit toggle notifies subscribers
+        const count =
+          request.body.enabled !== undefined
+            ? await enqueueDeliveries(tx, {
+                flagKey: updated.key,
+                eventType: "flag.toggled",
+                enabled: updated.enabled,
+                correlationId: request.correlationId,
+              })
+            : 0;
+
+        return { row: updated, enqueued: count };
+      });
+
+      if (enqueued > 0) {
+        request.log.info({ flagKey: row.key, enqueued }, "Webhook deliveries enqueued");
+      }
 
       // Compute diff and record audit event (fire-and-forget)
       const after = {
@@ -206,25 +228,10 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
         );
       }
 
-      // Invalidate cache for all environments (flag default change affects all)
+      // Invalidate cache for all environments (flag default change affects all).
+      // After commit on purpose: invalidating inside the transaction would let
+      // a concurrent read refill the cache with the pre-commit value.
       await invalidateAllEnvCaches(fastify.cache, request.params.key, fastify.log);
-
-      // Dispatch webhook deliveries when a flag is toggled
-      if (request.body.enabled !== undefined) {
-        const enqueued = await enqueueDeliveries(fastify.db, {
-          flagKey: row.key,
-          eventType: "flag.toggled",
-          enabled: row.enabled,
-          correlationId: request.correlationId,
-        }).catch((err: Error) => {
-          request.log.error({ err }, "Failed to enqueue webhook deliveries");
-          return 0;
-        });
-
-        if (enqueued > 0) {
-          request.log.info({ flagKey: row.key, enqueued }, "Webhook deliveries enqueued");
-        }
-      }
 
       return toFlagResponse(row);
     },

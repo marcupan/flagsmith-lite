@@ -190,12 +190,27 @@ export const campaignsRoutes: FastifyPluginAsync = async (fastify) => {
     // Compare-and-set on the status we just validated: if the worker moved the
     // campaign (e.g. active → completed) in between, this matches zero rows
     // and we report the real current state instead of overwriting it.
+    // The cancellation webhook is enqueued in the same transaction, so a
+    // cancelled campaign always has its notification (and vice versa).
     const now = new Date();
-    const [row] = await fastify.db
-      .update(campaigns)
-      .set({ status: "cancelled", updatedAt: now })
-      .where(and(eq(campaigns.id, id), eq(campaigns.status, fromStatus)))
-      .returning();
+    const row = await fastify.db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(campaigns)
+        .set({ status: "cancelled", updatedAt: now })
+        .where(and(eq(campaigns.id, id), eq(campaigns.status, fromStatus)))
+        .returning();
+
+      if (updated) {
+        await enqueueDeliveries(tx, {
+          flagKey: updated.flagKey,
+          eventType: "campaign.cancelled",
+          enabled: false,
+          correlationId: request.correlationId,
+        });
+      }
+
+      return updated;
+    });
 
     if (!row) {
       const current = await fastify.db.query.campaigns.findFirst({
@@ -226,16 +241,6 @@ export const campaignsRoutes: FastifyPluginAsync = async (fastify) => {
     );
 
     campaignTransitions.inc({ from: fromStatus, to: "cancelled" });
-
-    // Fire-and-forget cancellation notification
-    void enqueueDeliveries(fastify.db, {
-      flagKey: row.flagKey,
-      eventType: "campaign.cancelled",
-      enabled: false,
-      correlationId: request.correlationId,
-    }).catch((err: Error) => {
-      request.log.warn({ err }, "Failed to enqueue campaign.cancelled webhook");
-    });
 
     return reply.status(200).send(toCampaignResponse(row));
   });

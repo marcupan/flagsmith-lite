@@ -12,7 +12,7 @@ import { createHmac } from "node:crypto";
 import { and, asc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { type WebhookEventType, transition, type WebhookPayload } from "@project/shared";
 import { flags, webhookSubscriptions, webhookDeliveries, deliveryTransitions } from "./schema.js";
-import type { Db } from "./db.js";
+import type { Db, DbExecutor } from "./db.js";
 import { getBreaker, domainOf, CircuitOpenError } from "./circuit-breaker.js";
 import { deliveriesTotal, deliveryDuration, queueDepth, deliveryAttempts } from "./metrics.js";
 import type { Logger } from "pino";
@@ -53,8 +53,13 @@ export interface EnqueueParams {
  * Find all active subscriptions listening for the given event type,
  * create a pending delivery row for each, and log the initial transition.
  * Returns the number of deliveries enqueued.
+ *
+ * Pass the caller's transaction (`tx`) so the delivery rows commit or roll
+ * back together with the change that triggered them (ADR-004 §Decision.1).
+ * Called with the pool instead, a crash between the caller's commit and this
+ * insert would change the flag and silently drop the webhook.
  */
-export async function enqueueDeliveries(db: Db, params: EnqueueParams): Promise<number> {
+export async function enqueueDeliveries(db: DbExecutor, params: EnqueueParams): Promise<number> {
   const subs = await db.query.webhookSubscriptions.findMany({
     where: eq(webhookSubscriptions.active, true),
   });

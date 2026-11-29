@@ -17,9 +17,10 @@
  *     status the worker read (`WHERE id = ? AND status = ?`). If an operator
  *     cancels the campaign between the poll and the write, the update matches
  *     zero rows, the transaction does nothing, and the cancel wins.
- *   - Fire-and-forget webhooks: `enqueueDeliveries` writes rows; the worker
- *     itself will pick them up on a subsequent tick (deliveries and campaigns
- *     share the same poll loop).
+ *   - Webhooks commit with the transition: `enqueueDeliveries` writes its
+ *     rows inside the same transaction, so a transition never exists without
+ *     its notification. The worker sends them on a later tick (deliveries and
+ *     campaigns share the same poll loop).
  */
 import { and, eq, inArray, lte, or, isNotNull } from "drizzle-orm";
 import type { Logger } from "pino";
@@ -106,7 +107,13 @@ async function executeEnable(
     flagUpdate.rolloutPercentage = campaign.targetRolloutPercentage;
   }
 
-  // 1. Compare-and-set the campaign, then flip the flag — atomically
+  // "activated" for active campaigns, "completed" for enable-only
+  const eventType: WebhookEventType =
+    nextStatus === "completed" ? "campaign.completed" : "campaign.activated";
+
+  // 1. Compare-and-set the campaign, flip the flag, enqueue the webhook —
+  //    one transaction. If the enqueue throws, the campaign stays `scheduled`
+  //    and the next tick retries the whole step (lastError records why).
   const transitioned = await db.transaction(async (tx) => {
     const [updated] = await tx
       .update(campaigns)
@@ -125,6 +132,13 @@ async function executeEnable(
 
     await tx.update(flags).set(flagUpdate).where(eq(flags.key, campaign.flagKey));
 
+    await enqueueDeliveries(tx, {
+      flagKey: campaign.flagKey,
+      eventType,
+      enabled: true,
+      correlationId: `campaign-${campaign.id}-${randomUUID()}`,
+    });
+
     return true;
   });
 
@@ -137,7 +151,7 @@ async function executeEnable(
   // 2. Cache invalidation
   await invalidateFlagCache(cache, campaign.flagKey, log);
 
-  // 3. Audit log (awaited so it lands before the webhook; never throws)
+  // 3. Audit log (never throws)
   await recordAudit(
     db,
     {
@@ -153,19 +167,6 @@ async function executeEnable(
     },
     log,
   );
-
-  // 4. Webhook — "activated" for active campaigns, "completed" for enable-only
-  const eventType: WebhookEventType =
-    nextStatus === "completed" ? "campaign.completed" : "campaign.activated";
-
-  await enqueueDeliveries(db, {
-    flagKey: campaign.flagKey,
-    eventType,
-    enabled: true,
-    correlationId: `campaign-${campaign.id}-${randomUUID()}`,
-  }).catch((err: Error) => {
-    log?.warn({ err, campaignId: campaign.id }, "Failed to enqueue campaign.activated webhook");
-  });
 
   campaignsProcessed.inc({ action: "enable", result: "success" });
   campaignTransitions.inc({ from: "scheduled", to: nextStatus });
@@ -215,6 +216,14 @@ async function executeDisable(
       .set({ enabled: false, updatedAt: now })
       .where(eq(flags.key, campaign.flagKey));
 
+    // Same transaction as the transition — see executeEnable
+    await enqueueDeliveries(tx, {
+      flagKey: campaign.flagKey,
+      eventType: "campaign.completed",
+      enabled: false,
+      correlationId: `campaign-${campaign.id}-${randomUUID()}`,
+    });
+
     return true;
   });
 
@@ -227,7 +236,7 @@ async function executeDisable(
   // 2. Cache invalidation
   await invalidateFlagCache(cache, campaign.flagKey, log);
 
-  // 3. Audit log (awaited so it lands before the webhook; never throws)
+  // 3. Audit log (never throws)
   await recordAudit(
     db,
     {
@@ -243,16 +252,6 @@ async function executeDisable(
     },
     log,
   );
-
-  // 4. Webhook
-  await enqueueDeliveries(db, {
-    flagKey: campaign.flagKey,
-    eventType: "campaign.completed",
-    enabled: false,
-    correlationId: `campaign-${campaign.id}-${randomUUID()}`,
-  }).catch((err: Error) => {
-    log?.warn({ err, campaignId: campaign.id }, "Failed to enqueue campaign.completed webhook");
-  });
 
   campaignsProcessed.inc({ action: "disable", result: "success" });
   campaignTransitions.inc({ from: "active", to: "completed" });

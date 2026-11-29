@@ -4,6 +4,16 @@ import * as schema from "./schema.js";
 
 export type Db = ReturnType<typeof createDb>;
 
+/** Handle passed into a `db.transaction(async (tx) => …)` callback. */
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/**
+ * Anything that can run queries: the pool or an open transaction. Functions
+ * that write rows which must commit together with the caller's change (e.g.
+ * webhook deliveries) take this, so the caller decides the transaction scope.
+ */
+export type DbExecutor = Db | Tx;
+
 /** Pool size per process. Exported so the pool-size gauge reports the real value. */
 export const DB_POOL_MAX = 10;
 
