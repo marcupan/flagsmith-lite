@@ -22,3 +22,7 @@ docs/*-study/
 
 # Lab scripts — local dev only, not portfolio code
 scripts/labs/
+
+# Local database dumps — never part of the repo
+*.dump
+*-backup.sql
