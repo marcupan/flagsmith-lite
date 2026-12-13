@@ -61,7 +61,14 @@ beforeEach(async () => {
   await db.insert(flags).values({ key: "tx-flag", name: "Tx flag", enabled: false });
   await db.insert(webhookSubscriptions).values({
     url: "http://localhost:9/hook",
-    events: ["flag.toggled", "campaign.activated", "campaign.completed", "campaign.cancelled"],
+    events: [
+      "flag.toggled",
+      "flag.created",
+      "flag.deleted",
+      "campaign.activated",
+      "campaign.completed",
+      "campaign.cancelled",
+    ],
     secret: "a-secret-that-is-long-enough",
   });
 });
@@ -97,6 +104,79 @@ describe("PUT /flags/:key", () => {
 
     expect(res.statusCode).toBe(500);
     expect((await flagRow())?.enabled).toBe(false);
+    expect(await deliveryCount()).toBe(0);
+  });
+});
+
+describe("POST /flags", () => {
+  const create = () =>
+    server.inject({
+      method: "POST",
+      url: "/api/v1/flags",
+      headers: authHeader,
+      payload: { key: "new-flag", name: "New flag" },
+    });
+  const newFlag = () => db.query.flags.findFirst({ where: eq(flags.key, "new-flag") });
+
+  it("commits the flag and its flag.created delivery together", async () => {
+    const res = await create();
+
+    expect(res.statusCode).toBe(201);
+    expect(await newFlag()).toBeDefined();
+    const [delivery] = await db.select().from(webhookDeliveries);
+    expect(delivery).toMatchObject({ flagKey: "new-flag", eventType: "flag.created" });
+  });
+
+  it("creates nothing when the enqueue fails", async () => {
+    await breakEnqueue();
+
+    const res = await create();
+
+    expect(res.statusCode).toBe(500);
+    expect(await newFlag()).toBeUndefined();
+    expect(await deliveryCount()).toBe(0);
+  });
+
+  it("still maps a duplicate key to 409 inside the transaction", async () => {
+    const res = await server.inject({
+      method: "POST",
+      url: "/api/v1/flags",
+      headers: authHeader,
+      payload: { key: "tx-flag", name: "Duplicate" },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(await deliveryCount()).toBe(0);
+  });
+});
+
+describe("DELETE /flags/:key", () => {
+  const remove = (key = "tx-flag") =>
+    server.inject({ method: "DELETE", url: `/api/v1/flags/${key}`, headers: authHeader });
+
+  it("commits the delete and its flag.deleted delivery together", async () => {
+    const res = await remove();
+
+    expect(res.statusCode).toBe(200);
+    expect(await flagRow()).toBeUndefined();
+    const [delivery] = await db.select().from(webhookDeliveries);
+    expect(delivery).toMatchObject({ flagKey: "tx-flag", eventType: "flag.deleted" });
+  });
+
+  it("keeps the flag when the enqueue fails", async () => {
+    await breakEnqueue();
+
+    const res = await remove();
+
+    expect(res.statusCode).toBe(500);
+    expect(await flagRow()).toBeDefined();
+    expect(await deliveryCount()).toBe(0);
+  });
+
+  it("notifies nobody for an unknown key", async () => {
+    const res = await remove("no-such-flag");
+
+    expect(res.statusCode).toBe(404);
     expect(await deliveryCount()).toBe(0);
   });
 });

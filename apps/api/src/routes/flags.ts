@@ -71,16 +71,30 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
       // No "check, then insert": two concurrent creates would both pass the
       // check and the loser would surface as a 500. The unique index on
       // flags.key is the single source of truth — map its violation to 409.
-      const [row] = await fastify.db
-        .insert(flags)
-        .values({
-          key: request.body.key,
-          name: request.body.name,
-          enabled: request.body.enabled ?? false,
-          description: request.body.description ?? null,
-          rolloutPercentage: request.body.rolloutPercentage ?? 100,
+      // The flag and its `flag.created` deliveries commit together (ADR-004
+      // §Decision.1): an enqueue failure fails the request and creates nothing.
+      const { row, enqueued } = await fastify.db
+        .transaction(async (tx) => {
+          const [created] = await tx
+            .insert(flags)
+            .values({
+              key: request.body.key,
+              name: request.body.name,
+              enabled: request.body.enabled ?? false,
+              description: request.body.description ?? null,
+              rolloutPercentage: request.body.rolloutPercentage ?? 100,
+            })
+            .returning();
+
+          const count = await enqueueDeliveries(tx, {
+            flagKey: created.key,
+            eventType: "flag.created",
+            enabled: created.enabled,
+            correlationId: request.correlationId,
+          });
+
+          return { row: created, enqueued: count };
         })
-        .returning()
         .catch((err: unknown) => {
           if (isUniqueViolation(err)) {
             throw flagKeyExists(request.body.key);
@@ -88,6 +102,10 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
 
           throw err;
         });
+
+      if (enqueued > 0) {
+        request.log.info({ flagKey: row.key, enqueued }, "Webhook deliveries enqueued");
+      }
 
       // Fire-and-forget: audit write failure never blocks the response
       const apiKey = request.headers["x-api-key"] as string;
@@ -241,13 +259,33 @@ export const flagsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete<{ Params: { key: string }; Reply: { deleted: true } }>(
     "/:key",
     async (request, reply) => {
-      const [deleted] = await fastify.db
-        .delete(flags)
-        .where(eq(flags.key, request.params.key))
-        .returning();
+      // Delete and `flag.deleted` deliveries commit together. Deliveries keep
+      // the key as plain text (no FK to flags), so they outlive the row; the
+      // worker then reports `enabled: false` for a flag that no longer exists.
+      const { deleted, enqueued } = await fastify.db.transaction(async (tx) => {
+        const [row] = await tx.delete(flags).where(eq(flags.key, request.params.key)).returning();
+
+        // Unknown key: nothing changed, so nobody is notified
+        if (!row) {
+          return { deleted: undefined, enqueued: 0 };
+        }
+
+        const count = await enqueueDeliveries(tx, {
+          flagKey: row.key,
+          eventType: "flag.deleted",
+          enabled: false,
+          correlationId: request.correlationId,
+        });
+
+        return { deleted: row, enqueued: count };
+      });
 
       if (!deleted) {
         throw flagNotFound(request.params.key);
+      }
+
+      if (enqueued > 0) {
+        request.log.info({ flagKey: deleted.key, enqueued }, "Webhook deliveries enqueued");
       }
 
       // Record audit for deletion — diff is full object → empty
