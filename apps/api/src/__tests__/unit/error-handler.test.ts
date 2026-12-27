@@ -45,6 +45,30 @@ describe("resolveErrorResponse", () => {
     expect(result.code).toBe("FLAG_KEY_EXISTS");
   });
 
+  it.each(["ECONNREFUSED", "ECONNRESET", "23505"])(
+    "does not leak driver code %s in a 500 response",
+    (driverCode) => {
+      const error = Object.assign(new Error("connect 127.0.0.1:5432"), { code: driverCode });
+
+      expect(resolveErrorResponse(error)).toEqual({
+        statusCode: 500,
+        code: "INTERNAL_ERROR",
+        message: "Internal server error",
+      });
+    },
+  );
+
+  it("hides the original code for an explicit 5xx status too", () => {
+    const error = Object.assign(new Error("pool exhausted"), {
+      statusCode: 503,
+      code: "CONNECT_TIMEOUT",
+    });
+    const result = resolveErrorResponse(error);
+
+    expect(result.statusCode).toBe(503);
+    expect(result.code).toBe("INTERNAL_ERROR");
+  });
+
   it("defaults to 500 when error has no statusCode", () => {
     const result = resolveErrorResponse({ weird: "object" });
 

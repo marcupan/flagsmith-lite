@@ -18,11 +18,15 @@ export function resolveErrorResponse(error: unknown): {
 
   const statusCode = (error as { statusCode?: number }).statusCode ?? 500;
 
+  // Driver errors carry their own `code` (ECONNREFUSED, SQLSTATE). Never expose it on 5xx:
+  // the error handler logs the original error, the client gets a stable public code.
+  if (statusCode >= 500) {
+    return { statusCode, code: "INTERNAL_ERROR", message: "Internal server error" };
+  }
+
   return {
     statusCode,
-    code:
-      (error as { code?: string }).code ??
-      (statusCode >= 500 ? "INTERNAL_ERROR" : "VALIDATION_ERROR"),
-    message: statusCode >= 500 ? "Internal server error" : (error as Error).message,
+    code: (error as { code?: string }).code ?? "VALIDATION_ERROR",
+    message: (error as Error).message,
   };
 }
